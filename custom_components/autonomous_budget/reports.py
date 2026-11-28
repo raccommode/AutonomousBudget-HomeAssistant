@@ -13,8 +13,9 @@ def report(db, actor, p):
     unit = currency(p.get("currency", "CAD"))
     today = date.fromisoformat(p.get("today", date.today().isoformat()))
     personal = p.get("overview") is True
-    start = day(today.replace(day=1).isoformat() if personal else p.get("from", today.replace(day=1).isoformat()))
-    end = day(today.isoformat() if personal else p.get("to", today.isoformat()))
+    end = day(today.isoformat() if personal else p.get("to") or today.isoformat())
+    month_start = date.fromisoformat(end).replace(day=1).isoformat()
+    start = day(month_start if personal else p.get("from") or month_start)
     if start > end:
         from .model import ValidationError
 

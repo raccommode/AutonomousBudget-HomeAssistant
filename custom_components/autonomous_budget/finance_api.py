@@ -161,12 +161,14 @@ async def websocket_finance(hass, connection, msg):
             ]
         elif command in (
             "account_summary",
+            "conflict_details",
             "calendar",
             "reconciliations",
             "snapshot",
             "transactions",
             "reports",
             "portfolio",
+            "grouped_positions",
             "trades",
             "loan_schedule",
             "bond_schedule",

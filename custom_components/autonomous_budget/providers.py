@@ -301,7 +301,7 @@ def apply_sync(path, actor, connection_id, batches, preview_only=False):
                     else [
                         r[0]
                         for r in db.execute(
-                            "SELECT id FROM transactions WHERE account_id=? AND amount=? AND date BETWEEN ? AND ?",
+                            "SELECT id FROM transactions WHERE account_id=? AND external_id IS NULL AND amount=? AND date BETWEEN ? AND ?",
                             (
                                 acc["id"],
                                 tx["amount"],
@@ -318,10 +318,21 @@ def apply_sync(path, actor, connection_id, batches, preview_only=False):
                     and min(tx["date"], old["date"] if old else tx["date"]) <= r["date"]
                     for r in objects(db, "reconciliation")
                 )
+                # A bank reports settled transactions as cleared even after local reconciliation.
+                same_status = old and (
+                    old["status"] == tx["status"] or (old["status"], tx["status"]) == ("reconciled", "cleared")
+                )
+                conflict_id = f"conflict:{acc['id']}:{tx['external_id']}"
+                existing_row = db.execute(
+                    "SELECT body FROM objects WHERE id=? AND kind='conflict'", (conflict_id,)
+                ).fetchone()
+                existing_conflict = json.loads(existing_row[0]) if existing_row else None
+                # Previously flagged imports still require the user's explicit decision.
                 conflict = (
-                    (not old and (tx.get("unstable_id") or closed))
+                    (not old and (tx.get("unstable_id") or closed or existing_conflict is not None))
                     or matches
-                    or (old and closed and (differs or old["status"] != tx["status"]))
+                    or (old and closed and (differs or not same_status))
+                    or (differs and len(old["splits"]) > 1)
                     or (differs and old.get("original_currency", acc["currency"]) != acc["currency"])
                     or (differs and old["status"] == "reconciled")
                     or (differs and (old.get("transfer_id") or old.get("trade_id")))
@@ -329,40 +340,26 @@ def apply_sync(path, actor, connection_id, batches, preview_only=False):
                 if conflict:
                     summary["conflicts"] += 1
                     if not preview_only:
-                        put(
-                            db,
-                            {
-                                "id": f"conflict:{acc['id']}:{tx['external_id']}",
-                                "kind": "conflict",
-                                "owner": acc["owner"],
-                                "sharing": acc.get("sharing", {}),
-                                "account_id": acc["id"],
-                                "incoming": tx,
-                                "matches": matches or ([old["id"]] if old else []),
-                                "connection_id": connection_id,
-                            },
-                        )
+                        review = {
+                            "id": conflict_id,
+                            "kind": "conflict",
+                            "owner": acc["owner"],
+                            "sharing": acc.get("sharing", {}),
+                            "account_id": acc["id"],
+                            "incoming": tx,
+                            "matches": matches or ([old["id"]] if old else []),
+                            "connection_id": connection_id,
+                        }
+                        if existing_conflict != review:
+                            put(db, review)
                 elif old:
-                    if old["status"] == "reconciled" or not differs and old["status"] == tx["status"]:
+                    if existing_conflict and not preview_only:
+                        db.execute("DELETE FROM objects WHERE kind='conflict' AND id=?", (conflict_id,))
+                    if old["status"] == "reconciled" or not differs and same_status:
                         continue
                     summary["updated"] += 1
                     if not preview_only:
                         merged = old | {k: tx[k] for k in ("amount", "date", "status")}
-                        if differs and len(old["splits"]) > 1:
-                            put(
-                                db,
-                                {
-                                    "id": f"conflict:{acc['id']}:{tx['external_id']}",
-                                    "kind": "conflict",
-                                    "owner": acc["owner"],
-                                    "account_id": acc["id"],
-                                    "incoming": tx,
-                                    "matches": [old["id"]],
-                                    "connection_id": connection_id,
-                                },
-                            )
-                            summary["conflicts"] += 1
-                            continue
                         if differs and old.get("original_currency", acc["currency"]) == acc["currency"]:
                             merged["original_amount"] = tx["amount"]
                         if differs:

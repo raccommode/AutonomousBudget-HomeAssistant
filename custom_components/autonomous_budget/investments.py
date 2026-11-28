@@ -5,7 +5,7 @@ import json
 from datetime import date
 from decimal import Decimal
 
-from .finance import account, currency, day, get, money, number, objects, put, read_record, transaction, uid
+from .finance import account, currency, day, get, money, number, objects, put, read_record, transaction, uid, visible
 from .model import ValidationError
 
 
@@ -45,6 +45,8 @@ def bank_positions(snapshot, account_id, when):
             "name": name,
             "symbol": symbol,
             "isin": security.get("isin"),
+            "figi": security.get("figi"),
+            "market": security.get("exchange"),
             "currency": unit,
             "instrument_type": instrument_type,
         }
@@ -184,6 +186,71 @@ def portfolio(db, acc, until=None, *, include_bank=False):
         else:
             response["bank_history_missing"] = True
     return response
+
+
+def grouped_positions(db, actor, until):
+    """Combine open holdings in their native currency, using each portfolio's effective source."""
+    groups = {}
+    incomplete = []
+    for acc in objects(db, "account"):
+        if acc["type"] != "investment" or acc.get("portfolio_id") or acc.get("archived") or not visible(db, acc, actor):
+            continue
+        holdings = portfolio(db, acc, until, include_bank=True)
+        if holdings.get("bank_history_missing") or acc.get("bank_holdings_status") == "unavailable":
+            incomplete.append(acc["name"])
+        for pos in holdings["positions"]:
+            quantity = Decimal(pos["quantity"])
+            if not quantity:
+                continue
+            instrument = pos["instrument"]
+            symbol = str(instrument.get("symbol") or "").strip().upper()
+            kind = instrument.get("instrument_type") or "stock"
+            unit = instrument["currency"]
+            if instrument.get("isin"):
+                identity = ("isin", str(instrument["isin"]).strip().upper())
+            elif instrument.get("figi"):
+                identity = ("figi", str(instrument["figi"]).strip().upper())
+            elif symbol:
+                market = str(instrument.get("market") or "").strip().casefold()
+                identity = (kind, symbol, market, "" if market else instrument["name"].strip().casefold())
+            else:
+                identity = ("id", instrument["id"])
+            group = groups.setdefault(
+                (unit, identity),
+                {
+                    "key": json.dumps([unit, *identity]),
+                    "name": instrument["name"],
+                    "symbol": symbol,
+                    "currency": unit,
+                    "type": kind,
+                    "quantity": Decimal(0),
+                    "cost": Decimal(0),
+                    "value": Decimal(0),
+                    "holdings": [],
+                },
+            )
+            group["quantity"] += quantity
+            for key in ("cost", "value"):
+                group[key] = group[key] + Decimal(pos[key]) if group[key] is not None and pos[key] is not None else None
+            group["holdings"].append(
+                {
+                    "account_id": acc["id"],
+                    "account_name": acc["name"],
+                    "quantity": pos["quantity"],
+                    "value": pos["value"],
+                    "as_of": (pos.get("quote") or {}).get("date"),
+                }
+            )
+    for group in groups.values():
+        group["quantity"] = format(group["quantity"], "f")
+        for key in ("cost", "value"):
+            if group[key] is not None:
+                group[key] = money(group[key], group["currency"])
+        group["holdings"].sort(key=lambda h: h["account_name"].casefold())
+    return {
+        "groups": sorted(groups.values(), key=lambda g: (g["type"], g["name"].casefold(), g["currency"])),
+        "incomplete": sorted(incomplete),
+    }
 
 
 def trade(db, actor, p, *, sequence=None, event_id=None):

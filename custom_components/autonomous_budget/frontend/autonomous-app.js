@@ -1,14 +1,14 @@
-import "./autonomous-budget-panel.js?v=1.5.1";
-import "./finance-panel.js?v=1.5.1";
-import { baseCSS, esc, icon } from "./shared.js?v=1.5.1";
-import { translate } from "./i18n.js?v=1.5.1";
+import "./autonomous-budget-panel.js?v=1.6.0";
+import "./finance-panel.js?v=1.6.0";
+import { baseCSS, esc, icon } from "./shared.js?v=1.6.0";
+import { translate } from "./i18n.js?v=1.6.0";
 class AutonomousApp extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     this.page = "budgets";
     this.shadowRoot.innerHTML = `<style>${baseCSS}
-:host{height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--ab-bg)}.app-chrome{flex:none;background:var(--ab-surface);border-bottom:1px solid var(--ab-line);z-index:5}.app-brand{max-width:1440px;margin:auto;display:flex;align-items:center;gap:10px;padding:16px 32px 10px;font-size:15px;font-weight:650}.app-brand>svg{color:var(--ab-green)}.app-brand small{font-size:11px;font-weight:400;margin-left:auto;color:var(--ab-muted)}nav{display:flex;gap:22px;padding:0 32px;max-width:1440px;margin:auto;overflow-x:auto;scrollbar-width:thin}nav button{border:0;border-radius:0;background:transparent;padding:12px 0 14px;white-space:nowrap;color:var(--ab-muted);font-size:13px;min-height:46px}nav button.active{color:var(--ab-green);box-shadow:inset 0 -2px var(--ab-green)}nav button:hover{color:var(--ab-text)}nav ha-icon{--mdc-icon-size:18px}.app-body{flex:1;min-height:0;overflow:auto;padding-bottom:env(safe-area-inset-bottom,0px)}.ha-menu{display:none!important}[hidden]{display:none!important}autonomous-budget-view{height:auto;overflow:visible}@media(max-width:650px){.app-brand{padding:12px 14px 4px;gap:8px}.app-brand small{display:none}.ha-menu{display:inline-flex!important;padding:6px;min-width:36px;min-height:36px;margin-left:-6px}nav{padding:0 14px;gap:22px}nav button{font-size:12px;min-height:46px}nav ha-icon{display:none}}@media print{.app-chrome{display:none}.app-body{overflow:visible}:host{display:block;height:auto}}</style><div class="app-chrome"><div class="app-brand"><button class="quiet icon ha-menu" data-menu aria-label="Open Home Assistant menu">${icon("menu")}</button>${icon("wallet")}<span>Autonomous Budget</span><small>Budgets · Accounts · Wealth</small></div><nav aria-label="Finance navigation"></nav></div><div class="app-body"><autonomous-budget-view></autonomous-budget-view><div id="finance-host" hidden></div></div>`;
+:host{height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--ab-bg)}.app-chrome{flex:none;background:var(--ab-surface);border-bottom:1px solid var(--ab-line);z-index:5}.app-brand{max-width:1440px;margin:auto;display:flex;align-items:center;gap:10px;padding:16px 32px 10px;font-size:15px;font-weight:650}.app-brand>svg{color:var(--ab-green)}.app-brand small{font-size:11px;font-weight:400;margin-left:auto;color:var(--ab-muted)}nav{display:flex;gap:22px;padding:0 32px;max-width:1440px;margin:auto;overflow-x:auto;scrollbar-width:thin}nav button{border:0;border-radius:0;background:transparent;padding:12px 0 14px;white-space:nowrap;color:var(--ab-muted);font-size:13px;min-height:46px}nav button.active{color:var(--ab-green);box-shadow:inset 0 -2px var(--ab-green)}nav button:hover{color:var(--ab-text)}nav ha-icon{--mdc-icon-size:18px}.app-body{flex:1;min-height:0;overflow:auto;padding-bottom:env(safe-area-inset-bottom,0px)}.ha-menu{display:none!important}[hidden]{display:none!important}autonomous-budget-view{height:auto;overflow:visible}@media(max-width:650px){.app-brand{padding:12px 14px 4px;gap:8px}.app-brand small{display:none}.ha-menu{display:inline-flex!important;padding:6px;min-width:36px;min-height:36px;margin-left:-6px}nav{padding:0 14px;gap:22px}nav button{font-size:12px;min-height:46px}nav ha-icon{display:none}}@media print{.app-chrome{display:none}.app-body{overflow:visible}:host{display:block;height:auto}}</style><div class="app-chrome"><div class="app-brand"><button class="quiet icon ha-menu" data-menu aria-label="Open Home Assistant menu">${icon("menu")}</button>${icon("wallet")}<span>Autonomous Budget</span></div><nav aria-label="Finance navigation"></nav></div><div class="app-body"><autonomous-budget-view></autonomous-budget-view><div id="finance-host" hidden></div></div>`;
     this.shadowRoot.querySelector("[data-menu]").onclick = () =>
       this.dispatchEvent(
         new Event("hass-toggle-menu", { bubbles: true, composed: true }),
@@ -23,10 +23,6 @@ class AutonomousApp extends HTMLElement {
       }
     });
     this.shadowRoot.querySelector("nav").onclick = (e) => {
-      if (e.target.closest("[data-menu]"))
-        this.dispatchEvent(
-          new Event("hass-toggle-menu", { bubbles: true, composed: true }),
-        );
       const b = e.target.closest("[data-page]");
       if (b) this.navigate(b.dataset.page);
     };
@@ -45,8 +41,9 @@ class AutonomousApp extends HTMLElement {
       value
         .callWS({ type: "autonomous_budget/finance", command: "snapshot" })
         .then((data) => {
+          if (this._hass.connection !== value.connection) return;
           this.prefs = data.objects.find((o) => o.kind === "preferences") || {};
-          if (data.default_view === "accounts" && !this.prefs.modules)
+          if (!this.hasNavigated && data.default_view === "accounts" && this.prefs.modules?.accounts !== false)
             this.navigate("accounts");
           if (this.prefs.modules?.[this.page] === false)
             this.navigate("overview");
@@ -79,10 +76,6 @@ class AutonomousApp extends HTMLElement {
     this.shadowRoot
       .querySelector("[data-menu]")
       .setAttribute("aria-label", translate("Open Home Assistant menu", lang));
-    this.shadowRoot.querySelector(".app-brand small").textContent = translate(
-      "Budgets · Accounts · Wealth",
-      lang,
-    );
     const icons = {
       overview: "view-dashboard-outline",
       budgets: "wallet-outline",
@@ -101,10 +94,15 @@ class AutonomousApp extends HTMLElement {
       .join("");
     if (navMarkup !== this.navMarkup) {
       this.navMarkup = navMarkup;
-      this.shadowRoot.querySelector("nav").innerHTML = navMarkup;
+      const nav = this.shadowRoot.querySelector("nav");
+      const focused = this.shadowRoot.activeElement?.dataset.page;
+      nav.innerHTML = navMarkup;
+      if (focused) nav.querySelector(`[data-page="${focused}"]`)?.focus({preventScroll: true});
+      nav.querySelector(".active")?.scrollIntoView({block: "nearest", inline: "nearest"});
     }
   }
   navigate(page) {
+    this.hasNavigated = true;
     this.page = page;
     this.shadowRoot.querySelector(".app-body").scrollTop = 0;
     this.shadowRoot.querySelector("autonomous-budget-view").hidden =

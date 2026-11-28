@@ -112,19 +112,19 @@ test('mobile layout and editable settings', async ({ page }) => {
   await page.screenshot({path:'docs/screenshot-mobile.png', fullPage:true});
   expect(await panel.evaluate((el) => el.shadowRoot.querySelector('.shell').scrollWidth <= el.clientWidth)).toBeTruthy();
   await expect(panel.locator('.period-nav button')).toHaveCount(2);
-  await panel.getByRole('button', {name:'Settings', exact:true}).click();
+  await panel.getByRole('button', {name:'Budget settings', exact:true}).click();
   await expect(panel.getByLabel('Budget period')).toHaveValue('biweekly');
   await panel.getByLabel('Budget period').selectOption('weekly');
   await panel.getByRole('button', {name:'Save changes',exact:true}).click();
   await expect(panel.locator('.period-bar .badge')).toHaveText('Weekly');
-  await panel.getByRole('button', {name:'Settings',exact:true}).click();
+  await panel.getByRole('button', {name:'Budget settings',exact:true}).click();
   await panel.getByLabel('Budget period').selectOption('biweekly');
   await panel.getByRole('button', {name:'Save changes',exact:true}).click();
 });
 
 test('French panel, optional pay schedule, and untranslated user names', async ({ page }) => {
   const panel = page.locator('autonomous-budget-view');
-  await expect(panel.getByRole('button', {name:'Paramètres',exact:true})).toBeVisible();
+  await expect(panel.getByRole('button', {name:'Paramètres des budgets',exact:true})).toBeVisible();
   await expect(panel.getByText('Revenus par période de paie', {exact:true})).toBeVisible();
   await expect(panel.getByText('1\u202f352,16 CAD', {exact:true})).toBeVisible();
   await panel.getByRole('button', {name:'Nouveau budget',exact:true}).click();

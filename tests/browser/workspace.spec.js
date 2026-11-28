@@ -255,3 +255,109 @@ for (const language of ["en", "fr"]) {
     }
   });
 }
+
+for (const language of ["fr", "en"]) {
+  test(`${language} combined holdings and account breakdown`, async ({page}) => {
+    if (language === "fr") await page.setViewportSize({width: 390, height: 844});
+    await page.addInitScript(({tokens, language}) => {
+      localStorage.setItem("hassTokens", JSON.stringify(tokens));
+      localStorage.setItem("selectedLanguage", JSON.stringify(language));
+    }, {tokens, language});
+    await page.goto("/autonomous-budget");
+    const app = page.locator("autonomous-budget-panel");
+    await app.locator('nav [data-page="investments"]').click();
+    const panel = app.locator("autonomous-finance-panel");
+    await expect(panel.locator('[name="portfolio"]')).toBeVisible();
+    const accounts = await panel.evaluate(async el => {
+      const instrument = await el.api("save", {
+        kind:"instrument", name:"Érable indiciel", symbol:"ERAB", instrument_type:"etf", currency:"CAD",
+      });
+      const accounts = [];
+      for (const [name, quantity] of [["Épargne", "10.5"], ["Retraite", "15"]]) {
+        const a = await el.api("save", {kind:"account", name, type:"investment", currency:"CAD", opening_date:"2026-01-01"});
+        accounts.push(a.id);
+        await el.api("trade", {account_id:a.id, instrument_id:instrument.id, action:"opening", date:"2026-01-01", quantity, price:"20"});
+      }
+      await el.api("provider_quote", {instrument_id:instrument.id, source:"manual", date:"2026-01-01", value:"24"});
+      await el.load();
+      return accounts;
+    });
+    try {
+      const picker = panel.locator('[name="portfolio"]');
+      await expect(picker).toHaveValue("");
+      const holding = panel.locator(".holding").filter({hasText: "Érable indiciel"});
+      await expect(holding).toHaveCount(1);
+      await expect(holding.locator("summary")).toContainText("612");
+      await holding.locator("summary").click();
+      await expect(holding.locator(".setting-row")).toHaveCount(2);
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.screenshot({path: `docs/grouped-investments-${language}.png`});
+      await holding.getByRole("button", {name:"Retraite", exact:true}).click();
+      await expect(picker).toHaveValue(accounts[1]);
+      await expect(panel.locator(".table tbody").first()).toContainText("360");
+      await picker.selectOption("");
+      await expect(holding.locator("summary")).toBeVisible();
+    } finally {
+      await panel.evaluate(async (el, ids) => {
+        for (const id of ids) await el.api("save", {kind:"account", id, archived:true});
+      }, accounts);
+    }
+  });
+}
+
+test("settings keep a long review queue separate, paginated and filterable", async ({page}) => {
+  await page.addInitScript(tokens => localStorage.setItem("hassTokens", JSON.stringify(tokens)), tokens);
+  await page.goto("/autonomous-budget");
+  const app = page.locator("autonomous-budget-panel");
+  await app.locator('nav [data-page="settings"]').click();
+  const panel = app.locator("autonomous-finance-panel");
+  await expect(panel.locator(".section-switch")).toBeVisible();
+  await panel.evaluate(el => {
+    const accounts = ["North", "South"].map(name => ({id:name, name, kind:"account", currency:"CAD"}));
+    el.records.push(...accounts, ...Array.from({length:196}, (_, i) => ({
+      id:`review-${i}`, kind:"conflict", account_id:accounts[i % 2].id,
+      incoming:{description:`Entry ${i}`, date:"2026-01-01", amount:"-10"}, matches:[],
+    })));
+    el.render();
+  });
+  await expect(panel.locator(".review-row")).toHaveCount(0);
+  await panel.locator('[data-action="settings-section"][data-id="review"]').click();
+  await expect(panel.locator(".review-row")).toHaveCount(10);
+  await expect(panel.locator(".review-pager")).toContainText("1–10 / 196");
+  await panel.locator('[data-action="review-next"]').click();
+  await expect(panel.locator(".review-pager")).toContainText("11–20 / 196");
+  await panel.locator('[name="review-account"]').selectOption("South");
+  await expect(panel.locator(".review-pager")).toContainText("1–10 / 98");
+  await expect(panel.locator(".review-row").first()).toContainText("South");
+});
+
+test("filtered reports retain their currency and account after refresh", async ({page}) => {
+  await page.addInitScript(tokens => {
+    localStorage.setItem("hassTokens", JSON.stringify(tokens));
+    localStorage.setItem("selectedLanguage", JSON.stringify("en"));
+  }, tokens);
+  await page.goto("/autonomous-budget");
+  const app = page.locator("autonomous-budget-panel");
+  await app.locator('nav [data-page="reports"]').click();
+  const panel = app.locator("autonomous-finance-panel");
+  await expect(panel.locator(".report-period")).toBeVisible();
+  const id = await panel.evaluate(async el => {
+    const account = await el.api("save", {kind:"account", name:"Dollar account", currency:"USD",
+      opening_balance:"123", opening_date:"2026-01-01"});
+    await el.load();
+    return account.id;
+  });
+  try {
+    await panel.locator('[data-action="report-filter"]').click();
+    await panel.locator('dialog [name="currency"]').selectOption("USD");
+    await panel.locator('dialog [name="account_id"]').selectOption(id);
+    await panel.locator('dialog [type="submit"]').click();
+    await expect(panel.locator(".report-metrics .metric").first()).toHaveText("USD 123.00");
+    await panel.locator('[data-action="refresh"]').click();
+    await panel.locator('[data-action="report-filter"]').click();
+    await expect(panel.locator('dialog [name="account_id"]')).toHaveValue(id);
+    await expect(panel.locator('dialog [name="currency"]')).toHaveValue("USD");
+  } finally {
+    await panel.evaluate((el, id) => el.api("save", {kind:"account", id, archived:true}), id);
+  }
+});

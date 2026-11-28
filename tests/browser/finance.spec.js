@@ -93,6 +93,7 @@ test("finance journal, reconciliation and household card", async ({ page }) => {
     finance.getByRole("heading", { name: "Lunch Flow", exact: true }),
   ).toBeVisible();
   try {
+    await finance.getByRole("button", {name: "General settings"}).click();
     await finance
       .getByRole("button", { name: "Customize", exact: true })
       .click();
@@ -168,17 +169,16 @@ test("investment operation and CSV import use the real finance backend", async (
     });
     const instrument = await el.api("save", {
       kind: "instrument",
-      name: "Example ETF",
-      symbol: "EXAMPLE",
+      name: "Boréal Énergie",
+      symbol: "BRL",
+      instrument_type: "stock",
       currency: "CAD",
       provider: "manual",
     });
     return { acc, instrument };
   });
   await app.getByRole("button", { name: "Investments", exact: true }).click();
-  await f
-    .locator(`[data-action="portfolio-open"][data-id="${fixture.acc.id}"]`)
-    .click();
+  await f.locator('[name="portfolio"]').selectOption(fixture.acc.id);
   await f
     .getByRole("button", { name: "Record an operation", exact: true })
     .click();
@@ -594,9 +594,16 @@ for (const language of ["English", "French"]) {
     await navigation("accounts").click();
     const f = page.locator("autonomous-finance-panel");
     // With no connected provider, account creation has no Lunch Flow fields.
-    await f.evaluate((el) => {
-      el.records = el.records.filter((o) => o.kind !== "connection");
-      el.render();
+    await expect(f.locator('[name="account-search"]')).toBeVisible();
+    await f.evaluate(async (el) => {
+      el.fixtureApi = el.api.bind(el);
+      el.api = async (...args) => {
+        const result = await el.fixtureApi(...args);
+        if (args[0] === "snapshot")
+          result.objects = result.objects.filter(o => o.kind !== "connection");
+        return result;
+      };
+      await el.load();
     });
     await f.locator('[data-action="account-new"]').click();
     await expect(f.locator("dialog")).toBeVisible();
@@ -606,7 +613,7 @@ for (const language of ["English", "French"]) {
     );
     await f.locator('dialog [data-action="close"]').click();
     const ids = await f.evaluate(async (el) => {
-      const original = el.api.bind(el);
+      const original = el.fixtureApi;
       const first = await original("save", {
         kind: "connection",
         name: "First bank",
@@ -817,6 +824,7 @@ for (const french of [false,true]) {
     const app=page.locator("autonomous-budget-panel");
     await app.getByRole("button",{name:french ? "Comptes" : "Accounts",exact:true}).click();
     const f=page.locator("autonomous-finance-panel");
+    await expect(f.locator('[name="account-search"]')).toBeVisible();
     await f.evaluate(el=>{
       const acc={id:"error-fixture",kind:"account",name:"Example account",type:"checking",currency:"CAD",balance:"0.00",bank_amount:null,bank_balance_status:"unavailable",bank_balance_reason:"bad_request",bank_balance_http_status:400,bank_balance_detail:'Account restriction: <img src=x onerror="window.providerInjected=true">',can_write:false};
       el.records=[acc,{id:"mapping-fixture",kind:"mapping",account_id:acc.id,remote_name:"Example",remote_id:"42"}];

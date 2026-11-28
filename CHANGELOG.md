@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 — 2026-11-28
+
+- Combine open holdings by security, asset class and quotation currency across active portfolios. Expand each security for the per-account quantities, valuations and dates.
+- Separate bank connections, conflict review, rates and allocations, and general settings. Filter the review queue by account, browse ten entries at a time and identify matches by their journal details.
+- Correct historical report dates and currency labels, preserve independent asset valuations and remove redundant budget labels.
+- Recognize settled bank entries after reconciliation, distinguish bank IDs from manual matches and allow explicit review of pre-opening history.
+
 ## 1.5.1 — 2026-09-10
 
 - Distinguish HTTP 400/422 account-request rejections from bank/provider server failures. Preserve the bounded JSON error explanation from Lunch Flow and display it with the HTTP status on account pages and synchronization previews, including holdings errors.

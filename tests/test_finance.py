@@ -271,9 +271,16 @@ def test_lunchflow_repeat_correction_reconciled_conflict(engine):
     apply_sync(engine.path, "alice", conn["id"], batches)
     assert engine.query("alice", "transactions")["total"] == 1
     engine.mutate("alice", "reconcile", {"account_id": acc["id"], "date": "2026-09-02", "balance": "980"})
+    assert apply_sync(engine.path, "alice", conn["id"], batches)["conflicts"] == 0
     batches[0]["transactions"][0]["amount"] = "-21"
     assert apply_sync(engine.path, "alice", conn["id"], batches)["conflicts"] == 1
     assert engine.query("alice", "transactions")["rows"][0]["amount"] == "-20.00"
+    conflict = next(o for o in engine.query("alice", "snapshot")["objects"] if o["kind"] == "conflict")
+    [match] = engine.query("alice", "conflict_details", {"id": conflict["id"]})
+    assert match["amount"] == "-20.00" and match["description"] == "Coffee" and match["status"] == "reconciled"
+    batches[0]["transactions"][0]["amount"] = "-20"
+    apply_sync(engine.path, "alice", conn["id"], batches)
+    assert not any(o["kind"] == "conflict" for o in engine.query("alice", "snapshot")["objects"])
     assert "test-secret" not in json.dumps(engine.query("alice", "snapshot"))
     assert "test-secret" not in json.dumps(engine.query("alice", "export"))
 
@@ -519,3 +526,112 @@ def test_loan_actual_payment_is_capital_transfer_plus_interest(engine):
     assert report["expenses"] == "12.00"
     assert report["debt"] == "900.00"
     assert report["net_worth"] == "-12.00"
+
+
+def test_combined_positions_preserve_currency_precision_and_bank_source(engine):
+    from custom_components.autonomous_budget.finance import put
+
+    local = account(engine, "Main", type="investment")
+    fund = engine.mutate("alice", "save", {"kind": "instrument", "name": "Maple", "isin": "CA001", "currency": "CAD"})
+    engine.mutate(
+        "alice",
+        "trade",
+        {
+            "account_id": local["id"],
+            "instrument_id": fund["id"],
+            "action": "opening",
+            "quantity": "0.123456789",
+            "date": "2026-01-01",
+            "price": "20",
+        },
+    )
+    imported = account(engine, "Bank", type="investment")
+    # The bank snapshot takes precedence over entries recorded in the same portfolio.
+    engine.mutate(
+        "alice",
+        "trade",
+        {
+            "account_id": imported["id"],
+            "instrument_id": fund["id"],
+            "action": "opening",
+            "quantity": "999",
+            "date": "2026-01-01",
+            "price": "1",
+        },
+    )
+
+    def holding(unit, qty):
+        return {"security": {"name": "Maple Inc.", "isin": "CA001", "currency": unit}, "quantity": qty, "price": "21"}
+
+    with connect(engine.path) as db:
+        put(
+            db,
+            imported
+            | {
+                "bank_positions_enabled": True,
+                "bank_holdings_status": "unavailable",
+                "bank_holdings_date": "2026-02-01",
+                "bank_holdings": {"holdings": [holding("CAD", "1.000000001"), holding("USD", "2")]},
+            },
+        )
+    grouped = engine.query("bob", "grouped_positions", {"today": "2026-02-02"})
+    assert grouped["incomplete"] == ["Bank"]
+    cad, usd = sorted(grouped["groups"], key=lambda g: g["currency"])
+    assert cad["quantity"] == "1.123456790" and cad["value"] is None and cad["cost"] is None
+    assert [h["account_name"] for h in cad["holdings"]] == ["Bank", "Main"]
+    assert usd["quantity"] == "2" and usd["value"] == "42.00"
+    engine.mutate("alice", "save", {"id": imported["id"], "kind": "account", "archived": True})
+    remaining = engine.query("bob", "grouped_positions", {"today": "2026-02-02"})["groups"]
+    assert len(remaining) == 1 and remaining[0]["quantity"] == "0.123456789"
+
+
+def test_historical_bank_conflict_can_be_reviewed_and_recorded_once(engine):
+    from custom_components.autonomous_budget.finance import put
+
+    acc = account(engine, opening_date="2026-09-01")
+    incoming = {
+        "account_id": acc["id"],
+        "external_id": "lunchflow:abc",
+        "amount": "-2.00",
+        "date": "2025-04-01",
+        "status": "cleared",
+    }
+    conflict = {
+        "id": "review1",
+        "kind": "conflict",
+        "owner": "alice",
+        "account_id": acc["id"],
+        "incoming": incoming,
+        "matches": [],
+    }
+    with connect(engine.path) as db:
+        put(db, conflict)
+    assert engine.query("alice", "conflict_details", {"id": conflict["id"]}) == []
+    engine.mutate("alice", "resolve_conflict", {"id": conflict["id"], "keep_separate": True})
+    journal = engine.query("alice", "transactions")
+    assert journal["total"] == 1 and journal["rows"][0]["historical"]
+    assert engine.query("alice", "account_summary", {"account_id": acc["id"]})["balance"] == "1000.00"
+
+
+def test_bank_operations_with_distinct_ids_and_equal_amounts(engine):
+    from custom_components.autonomous_budget.finance import put
+
+    acc = account(engine)
+    conn = engine.mutate("alice", "save", {"kind": "connection", "name": "Bank", "api_key": "fixture"})
+    with connect(engine.path) as db:
+        mapping = put(
+            db, {"id": "map", "kind": "mapping", "account_id": acc["id"], "connection_id": conn["id"], "owner": "alice"}
+        )
+    transactions = [{"id": id, "date": "2026-01-01", "amount": "10"} for id in ["first", "second"]]
+    batch = [{"mapping": mapping, "balance": {}, "transactions": transactions}]
+    for preview_only in (True, False):
+        result = apply_sync(engine.path, "alice", conn["id"], batch, preview_only)
+        assert result["added"] == 2 and result["conflicts"] == 0
+    assert apply_sync(engine.path, "alice", conn["id"], batch)["added"] == 0
+    manual = tx(engine, acc, "10", date="2026-01-02")
+    batch[0]["transactions"] = [{"id": "third", "date": "2026-01-02", "amount": "10"}]
+    assert apply_sync(engine.path, "alice", conn["id"], batch)["conflicts"] == 1
+    conflict = next(o for o in engine.query("alice", "snapshot")["objects"] if o["kind"] == "conflict")
+    assert conflict["matches"] == [manual["id"]]
+    engine.mutate("alice", "resolve_conflict", {"id": conflict["id"], "match_id": manual["id"]})
+    assert engine.query("alice", "transactions")["total"] == 3

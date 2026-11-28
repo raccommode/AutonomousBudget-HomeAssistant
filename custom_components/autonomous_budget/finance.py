@@ -389,6 +389,23 @@ class Finance:
                     "objects": records,
                     "today": p.get("today", date.today().isoformat()),
                 }
+            if command == "conflict_details":
+                conflict = read_record(db, get(db, p["id"], "conflict"), actor)
+                acc = account(db, conflict["account_id"], actor)
+                candidates = []
+                for match_id in conflict["matches"]:
+                    row = db.execute(
+                        "SELECT body FROM transactions WHERE id=? AND account_id=?", (match_id, acc["id"])
+                    ).fetchone()
+                    if row:
+                        tx = json.loads(row[0])
+                        candidates.append(
+                            {
+                                k: tx.get(k)
+                                for k in ("id", "date", "payee", "description", "amount", "status", "external_id")
+                            }
+                        )
+                return candidates
             if command == "transactions":
                 ids = [o["id"] for o in objects(db, "account") if visible(db, o, actor)]
                 if p.get("account_id"):
@@ -475,6 +492,10 @@ class Finance:
                     (p["account_id"], min(500, max(1, int(p.get("limit", 100)))), max(0, int(p.get("offset", 0)))),
                 )
                 return [json.loads(r[0]) for r in rows]
+            if command == "grouped_positions":
+                from .investments import grouped_positions
+
+                return grouped_positions(db, actor, p.get("today", date.today().isoformat()))
             if command == "portfolio":
                 from .investments import portfolio
 
@@ -725,7 +746,11 @@ class Finance:
             if match_id:
                 if match_id not in conflict["matches"]:
                     raise ValidationError("Choose a suggested matching transaction.")
-                row = db.execute("SELECT body FROM transactions WHERE id=?", (match_id,)).fetchone()
+                row = db.execute(
+                    "SELECT body FROM transactions WHERE id=? AND account_id=?", (match_id, acc["id"])
+                ).fetchone()
+                if not row:
+                    raise ValidationError("Choose a suggested matching transaction.")
                 old = json.loads(row[0])
                 if old["status"] == "reconciled":
                     raise ValidationError("Reopen the reconciliation before resolving this conflict.")
@@ -736,14 +761,25 @@ class Finance:
                 splits = (
                     old["splits"] if len(old["splits"]) > 1 else [old["splits"][0] | {"amount": incoming["amount"]}]
                 )
-                transaction(
-                    db,
-                    old | {k: incoming[k] for k in ("amount", "date", "status", "external_id")} | {"splits": splits},
-                    actor,
-                    True,
-                )
+                changed = any(old[k] != incoming[k] for k in ("amount", "date"))
+                if changed and (old.get("transfer_id") or old.get("trade_id")):
+                    raise ValidationError("Edit the linked operation as a whole.")
+                if (
+                    old["amount"] != incoming["amount"]
+                    and old.get("original_currency", acc["currency"]) != acc["currency"]
+                ):
+                    raise ValidationError("Adjust the original amount before matching this transaction.")
+                update = {k: incoming[k] for k in ("amount", "date", "status", "external_id")}
+                if old.get("original_currency", acc["currency"]) == acc["currency"]:
+                    update["original_amount"] = incoming["amount"]
+                transaction(db, old | update | {"splits": splits}, actor, True, allow_history=True)
             elif p.get("keep_separate"):
-                transaction(db, incoming | {"account_id": acc["id"]}, actor, True)
+                if db.execute(
+                    "SELECT 1 FROM transactions WHERE account_id=? AND external_id=?",
+                    (acc["id"], incoming["external_id"]),
+                ).fetchone():
+                    raise ValidationError("This bank operation already exists in the journal.")
+                transaction(db, incoming | {"account_id": acc["id"]}, actor, True, allow_history=True)
             else:
                 raise ValidationError("Choose a match or keep a separate transaction.")
             db.execute("DELETE FROM objects WHERE id=?", (conflict["id"],))
